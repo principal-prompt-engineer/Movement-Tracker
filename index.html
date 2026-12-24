@@ -31,6 +31,7 @@ h2{font-size:14px;color:var(--dim);margin:18px 0 8px}
 .bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center}
 .bar h2{margin:0;font-size:18px;color:var(--ink);flex:1}
 .file input{position:absolute;opacity:0;width:1px;height:1px}
+input:not([type]){font:inherit;padding:7px;border-radius:8px;background:var(--card);color:var(--ink);border:1px solid #8886}
 select{font:inherit;padding:8px;border-radius:8px;background:var(--card);color:var(--ink);border:1px solid #8886}
 #stage{position:relative;background:#05070a;border-radius:12px;overflow:hidden;aspect-ratio:16/9;max-height:75vh;width:100%}
 #stage:fullscreen{max-height:none;border-radius:0}
@@ -49,12 +50,18 @@ select{font:inherit;padding:8px;border-radius:8px;background:var(--card);color:v
 <div id="menu"></div>
 <div id="play" hidden>
 <div class="bar"><button id="back">◀ Games</button><h2 id="title"></h2><button id="again">Restart</button></div>
-<div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="msg"></div><div id="over"><button id="back2">☰ Games</button><button id="full">⛶ Full screen</button></div></div>
+<div id="stage"><canvas id="view" width="1280" height="720"></canvas><div id="msg"></div><div id="over"><button id="startnow" hidden>Start now ▶</button><button id="back2">☰ Games</button><button id="full">⛶ Full screen</button></div></div>
 <div id="scores"></div>
 <div id="status"></div>
 <div class="bar"><button id="cam">Start camera</button><button id="camoff">Stop camera</button><label class="file">Use a video file<input id="file" type="file" accept="video/*"></label></div>
 </div>
 <h2>Settings</h2>
+<div class="bar">
+<label>Who plays <select id="count"><option value="0">Anyone standing</option><option value="1">1 registered player</option><option value="2">2 players, own sections</option><option value="3">3 players, own sections</option><option value="4">4 players, own sections</option><option value="5">5 players, own sections</option><option value="6">6 players, own sections</option></select></label>
+<label>Names <input id="names" placeholder="e.g. Ava, Max" maxlength="90"></label>
+<label><input type="checkbox" id="hide" checked> Ignore people sitting or far back</label>
+<label><input type="checkbox" id="autofull" checked> Start games in full screen</label>
+</div>
 <div class="bar">
 <label>Players look like <select id="look"><option value="mix">A mix of characters</option><option value="robot">Robots</option><option value="monster">Monsters</option><option value="dino">Dinosaurs</option><option value="astronaut">Astronauts</option><option value="elf">Elves</option><option value="reindeer">Reindeer</option><option value="snowman">Snowmen</option><option value="skeleton">Stick skeletons</option></select></label>
 <label>Background <select id="scene"><option value="world">Cartoon world (hides camera)</option><option value="camera">Camera</option></select></label>
@@ -299,6 +306,97 @@ function track(people,now){
     }
     players.push({...q,id,now:q.sig,isolated:false,seen:now,dt:0,speed:0,vx:0,vy:0,energy:0,score:0,hits:1,g:{}});
   });
+}
+
+/* ---------- PLAYER SECTIONS: register players and give each a slice of the screen ---------- */
+let registry=[],claim=[];
+const laneCount=()=>+$('count').value;
+const laneMode=()=>laneCount()>0&&!!game&&!game.everyone;
+const laneWidth=()=>view.width/laneCount();
+const playerNames=()=>$('names').value.split(',').map(s=>s.trim().slice(0,12));
+const label=p=>playerNames()[p.id-1]||'P'+p.id;
+const raised=q=>[9,10].some(i=>q.points[i].score>CONFIG.minPoint&&q.points[0].score>CONFIG.minPoint&&q.points[i].y<q.points[0].y);
+// in section mode a player is simply whoever is standing in that section
+function trackLanes(people,now,dt){
+  const img=grabColours(),n=laneCount(),w=laneWidth();
+  for(const q of people) q.sig=signature(img,q);
+  for(let i=0;i<n;i++){
+    const p=players.find(p=>p.id===i+1);
+    const here=people.filter(q=>!q.clipped&&Math.floor(q.cx/w)===i&&q.conf>=(p?CONFIG.keepPerson:CONFIG.newPerson)
+      &&q.box.h>(p?p.h0*0.55:view.height*0.2)); // smaller = someone further back
+    // prefer the right clothes, the biggest (nearest) and the one near where they were
+    const worth=q=>(p?(likeness(p.sig,q.sig)??0.6)*2-Math.abs(q.cx-p.cx)/w:0)+q.box.h/view.height*1.5;
+    const q=here.sort((a,b)=>worth(b)-worth(a))[0];
+    if(p){if(q){p.sig=p.sig.map((s,r)=>s||q.sig[r]);update(p,q,now,true);}}
+    else if(phase==='register'){
+      claim[i]=q&&raised(q)?(claim[i]||0)+dt:0;
+      if(claim[i]>1){
+        players.push({...q,id:i+1,h0:q.box.h,now:q.sig,isolated:true,seen:now,dt:0,speed:0,vx:0,vy:0,energy:0,score:0,hits:20,g:{}});
+        claim[i]=0;SFX.good();
+      }
+    }
+  }
+}
+function drawLanes(now){
+  const n=laneCount(),w=laneWidth(),u=U();
+  g.save();g.setLineDash([14*u,12*u]);g.strokeStyle='#ffffffaa';g.lineWidth=4*u;
+  for(let i=1;i<n;i++){g.beginPath();g.moveTo(i*w,0);g.lineTo(i*w,H());g.stroke();}
+  g.restore();
+  for(let i=0;i<n;i++){
+    const p=players.find(p=>p.id===i+1),x=(i+.5)*w,c=COLORS[i];
+    g.fillStyle=c+(p?'88':'55');g.beginPath();g.ellipse(x,H()-24*u,w*.3,14*u,0,0,7);g.fill();
+    if(phase==='register'){
+      if(p) text('✓ '+label(p),x,H()*.14,28,c);
+      else{text(playerNames()[i]||'Player '+(i+1),x,H()*.14,26,c);text('✋ Hand up',x,H()*.22,20);
+        if(claim[i]){g.fillStyle=c;g.fillRect(x-w*.3,H()*.26,w*.6*Math.min(1,claim[i]),10*u);}}
+    }else if(p&&now-p.seen>1500) text(label(p)+', back to your spot!',x,H()*.5,18,c);
+    else if(!p) text('Empty spot',x,H()-52*u,16,'#ffffffaa');
+  }
+}
+
+/* ---------- who is actually playing ---------- */
+// sitting = thighs look short next to the body (only judged when knees are in view)
+function sitting(p){
+  const P=p.points,ok=i=>P[i].score>CONFIG.minPoint;
+  const sides=[[5,11,13],[6,12,14]].filter(s=>s.every(ok));
+  if(!sides.length) return null;
+  return sides.every(([s,h,k])=>P[k].y-P[h].y<(P[h].y-P[s].y)*0.45);
+}
+function judgeSeated(p,dt){
+  const sit=sitting(p);
+  if(sit===null) return;
+  if(p.sat===undefined){p.sat=sit?2:0;p.seated=sit;} // already sitting when first noticed
+  // squats and crouches are short and busy; sitting is long and calm
+  p.sat=sit&&p.energy<0.25?Math.min(p.sat+dt,3):Math.max(p.sat-dt*(sit?0.5:4),0);
+  if(p.sat>=2) p.seated=true;else if(p.sat<=0.2) p.seated=false;
+}
+function onlyPlayers(list,dt){
+  list.forEach(p=>judgeSeated(p,dt));
+  if(!$('hide').checked) return list;
+  const up=list.filter(p=>!p.seated),tallest=Math.max(0,...up.map(p=>p.box.h));
+  return up.filter(p=>p.box.h>tallest*0.45); // much smaller = far back in the room
+}
+
+/* ---------- friendly "spread out" reminder ---------- */
+let crowded=0;
+function spreadOut(shown,now,dt){
+  let pair=null,behind=null;
+  for(const a of shown) for(const b of shown){
+    if(a.id>=b.id) continue;
+    const o=Math.min(a.box.x+a.box.w,b.box.x+b.box.w)-Math.max(a.box.x,b.box.x);
+    if(o>Math.min(a.box.w,b.box.w)*0.55) pair=a.cx<b.cx?[a,b]:[b,a];
+  }
+  // someone who has just vanished behind another player
+  for(const p of players){
+    const gone=now-p.seen;
+    if(!p.seated&&p.hits>10&&gone>600&&gone<5000) behind=shown.find(a=>p.cx>a.box.x&&p.cx<a.box.x+a.box.w)||behind;
+  }
+  crowded=pair||behind?Math.min(crowded+dt,2):Math.max(crowded-dt*3,0);
+  if(crowded<1||!(pair||behind)) return;
+  const u=U();
+  text(pair?'👣 Spread out a little!':`👀 Is someone hiding behind ${label(behind)}?`,W()/2,H()-70*u,30,'#ffd93b');
+  if(pair) pair.forEach((p,i)=>{const d=i?1:-1,x=p.cx+d*60*u,y=H()-30*u;
+    poly(COLORS[p.id-1],x,y-12*u,x+d*40*u,y-12*u,x+d*40*u,y-26*u,x+d*70*u,y,x+d*40*u,y+26*u,x+d*40*u,y+12*u,x,y+12*u);});
 }
 
 /* ---------- COSTUMES ---------- */
@@ -656,7 +754,7 @@ const GAMES=[
     if(now-S.since>12000){S.i++;S.since=now;ps.forEach(p=>p.g={});SFX.good();}
     for(const p of ps) if(this.list[S.i%4][2](p)){points(p,1,p.cx,p.box.y);SFX.pop();}
   },
-  costume(){return this.list[S.i%4][0];},
+  costume(){return this.list[(S.i||0)%4][0];}, // S is empty until the countdown ends
   draw(){text(this.list[S.i%4][1],W()/2,50*U(),32,'#ffd93b');}},
 
 {id:'presents',name:'Catch the Presents',icon:'🎁',group:'Christmas',how:'Catch presents with your hands. Keep away from the coal!',time:45,theme:'snow',
@@ -672,8 +770,17 @@ const GAMES=[
 
 {id:'tree',name:'Decorate the Tree',icon:'🎄',group:'Christmas',how:'Grab a bauble from a side basket, then hold it on the tree. Work together!',time:60,theme:'snow',
   init(){S={hung:[]};},
-  baskets(){return [{x:55*U(),y:H()*.55},{x:W()-55*U(),y:H()*.55}];},
-  inTree(x,y){const top=H()*.14,bot=H()*.86;if(y<top||y>bot)return false;return Math.abs(x-W()/2)<(y-top)/(bot-top)*Math.min(W()*.3,H()*.36);},
+  // one big shared tree, or a small one in each player's section
+  trees(){
+    if(!laneMode()) return [{x:W()/2,half:Math.min(W()*.3,H()*.36)}];
+    return Array.from({length:laneCount()},(_,i)=>({x:(i+.7)*laneWidth(),half:Math.min(laneWidth()*.28,H()*.25)}));
+  },
+  baskets(){
+    const y=H()*.55;
+    if(!laneMode()) return [{x:55*U(),y},{x:W()-55*U(),y}];
+    return this.trees().map((t,i)=>({x:i*laneWidth()+48*U(),y}));
+  },
+  inTree(x,y){const top=H()*.14,bot=H()*.86;if(y<top||y>bot)return false;return this.trees().some(t=>Math.abs(x-t.x)<(y-top)/(bot-top)*t.half);},
   update(ps,now,dt){
     for(const p of ps) p.hands.forEach((h,i)=>{
       const k='b'+i;
@@ -683,12 +790,13 @@ const GAMES=[
       }else p.g[k].t=0;
     });
   },
-  back(){const x=W()/2,top=H()*.14,bot=H()*.86,half=Math.min(W()*.3,H()*.36);
-    g.globalAlpha=$('scene').value==='camera'?.6:1;
-    g.fillStyle='#6b4423';g.fillRect(x-half*.12,bot-4,half*.24,H()*.07);
-    for(let i=0;i<3;i++){const y0=top+(bot-top)*i*.27,y1=top+(bot-top)*(.46+i*.27),w=half*(.6+i*.2);poly(['#1f7a45','#1b6e3e','#176137'][i],x,y0,x+w,y1,x-w,y1);}
-    g.globalAlpha=1;
-    text('★',x,top,44,'#ffd93b');},
+  back(){const top=H()*.14,bot=H()*.86;
+    for(const {x,half} of this.trees()){
+      g.globalAlpha=$('scene').value==='camera'?.6:1;
+      g.fillStyle='#6b4423';g.fillRect(x-half*.12,bot-4,half*.24,H()*.07);
+      for(let i=0;i<3;i++){const y0=top+(bot-top)*i*.27,y1=top+(bot-top)*(.46+i*.27),w=half*(.6+i*.2);poly(['#1f7a45','#1b6e3e','#176137'][i],x,y0,x+w,y1,x-w,y1);}
+      g.globalAlpha=1;text('★',x,top,44,'#ffd93b');
+    }},
   draw(ps){for(const o of S.hung) bauble(o.x,o.y,13*U(),o.col);
     for(const b of this.baskets()){poly('#a5682a',b.x-42*U(),b.y,b.x+42*U(),b.y,b.x+30*U(),b.y+40*U(),b.x-30*U(),b.y+40*U());
       ['#e63946','#ffd93b','#3a86ff'].forEach((c,i)=>bauble(b.x+(i-1)*24*U(),b.y-4*U(),13*U(),c));}
@@ -794,14 +902,14 @@ const GAMES=[
 
 {id:'free',name:'Free Play',icon:'✨',group:'Just for fun',how:'Move around as your character.',time:0,draw(){}},
 
-{id:'party',name:'Party Screen',icon:'🎉',group:'Just for fun',how:'Leave it on the TV. Anyone who walks past gets a character.',time:0,hideScores:true,
+{id:'party',everyone:true,name:'Party Screen',icon:'🎉',group:'Just for fun',how:'Leave it on the TV. Anyone who walks past gets a character.',time:0,hideScores:true,
   init(){S={bits:[]};},
   update(ps){for(const p of ps) if(!p.g.hello){p.g.hello=true;points(p,0,p.cx,p.box.y,'Hello!');SFX.good();}},
   draw(ps){const t=performance.now()/1000;
     for(let i=0;i<70;i++){g.fillStyle=COLORS[i%6];g.fillRect((i*137%640)/640*W()+Math.sin(t+i)*14*U(),((t*(30+i%5*14)+i*71)%520)/480*H(),7*U(),11*U());}
     text(ps.length?'Looking good!':'Step up and find your character!',W()/2,40*U(),30,'#ffd93b');}},
 
-{id:'monitor',name:'Room Monitor',icon:'👁️',group:'Just for fun',how:'Counts people and flags movement. Nothing is saved or sent.',time:0,camera:true,plain:true,hideScores:true,
+{id:'monitor',everyone:true,name:'Room Monitor',icon:'👁️',group:'Just for fun',how:'Counts people and flags movement. Nothing is saved or sent.',time:0,camera:true,plain:true,hideScores:true,
   init(){S={log:[],count:-1,pending:0,since:0,alert:0};},
   update(ps,now){
     if(ps.length!==S.pending){S.pending=ps.length;S.since=now;}
@@ -844,6 +952,9 @@ function choose(id){
   unlockAudio();stopGame();
   game=GAMES.find(x=>x.id===id);
   $('menu').hidden=true;$('play').hidden=false;$('title').textContent=`${game.icon} ${game.name}`;
+  if($('autofull').checked&&!document.fullscreenElement) $('stage').requestFullscreen?.().catch(()=>{});
+  S={};crowded=0;claim=[];
+  players=laneMode()?registry:[];
   restart();
   if(!video.srcObject&&!video.src) startCamera();
   window.scrollTo(0,0);
@@ -853,9 +964,15 @@ function restart(){
   if(!game) return;
   stopGame();replayHold=0;
   players.forEach(p=>{p.score=0;p.g={};});
+  if(laneMode()&&players.length<laneCount()){phase='register';phaseUntil=0;}
+  else startRound();
+}
+function startRound(){
   if(game.time){phase='countdown';phaseUntil=0;} // starts counting once the picture is live
   else{phase='playing';phaseUntil=0;game.init?.();}
 }
+// forget everyone, e.g. when a new group starts
+function forget(){registry=[];claim=[];players=game&&laneMode()?registry:[];if(game) restart();}
 function showMenu(){
   stopGame();game=null;phase='menu';
   $('menu').hidden=false;$('play').hidden=true;
@@ -865,13 +982,18 @@ function showMenu(){
 /* one frame: work out who is where, run the game, draw */
 function step(people,now){
   const dt=Math.min(Math.max((now-lastStep)/1000,0.016),0.25);lastStep=now;
-  track(people,now);
+  if(!game) return [];
+  if(laneMode()) trackLanes(people,now,dt);else track(people,now);
   const real=players.filter(p=>p.hits>=CONFIG.confirmHits);
   // keep drawing someone through a brief miss, so characters don't flicker
-  const shown=real.filter(p=>now-p.seen<CONFIG.holdMs&&(measure(p,now)||game?.plain));
+  let shown=real.filter(p=>now-p.seen<CONFIG.holdMs&&(measure(p,now)||game.plain));
+  // registered players always count; otherwise leave out people sitting or far back
+  if(!laneMode()&&!game.everyone) shown=onlyPlayers(shown,dt);
   const active=shown.filter(p=>p.seen===now);
-  if(!game) return shown;
-  if(phase==='countdown'){
+  $('startnow').hidden=!(phase==='register'&&players.length);
+  if(phase==='register'){
+    if(players.length>=laneCount()) startRound();
+  }else if(phase==='countdown'){
     if(!phaseUntil){phaseUntil=now+4000;SFX.tick();}
     else if(now>=phaseUntil){phase='playing';phaseUntil=now+game.time*1000;players.forEach(p=>{p.score=0;p.g={};});game.init?.();SFX.go();}
   }else if(phase==='playing'){
@@ -883,10 +1005,10 @@ function step(people,now){
     replayHold=now-phaseUntil>2000&&active.some(handsUp)?replayHold+dt:0;
     if(replayHold>1.5) restart();
   }
-  draw(shown,now);drawScores(now);
+  draw(shown,now,dt);drawScores(now);
   return shown;
 }
-function draw(shown,now){
+function draw(shown,now,dt){
   const camera=game.camera||$('scene').value==='camera',theme=game.theme||'meadow';
   if(camera){g.save();g.translate(view.width,0);g.scale(-1,1);g.drawImage(frame,0,0);g.restore();}
   else{if(world.width!==view.width||world.height!==view.height||world.theme!==theme) paintWorld(view.width,view.height,theme);g.drawImage(world,0,0);}
@@ -894,14 +1016,18 @@ function draw(shown,now){
   const u=U();
   if(!game.plain) for(const p of shown){
     const c=COLORS[p.id-1],kind=costumeFor(p);
+    g.save();
+    if(laneMode()){g.beginPath();g.rect((p.id-1)*laneWidth(),0,laneWidth(),H());g.clip();} // stay in your own section
     if(kind==='skeleton'){
       g.strokeStyle=g.fillStyle=c;g.lineWidth=5*u;g.lineCap='round';
       for(const [a,b] of BONES){const A=p.points[a],B=p.points[b];
         if(A.score>CONFIG.minPoint&&B.score>CONFIG.minPoint){g.beginPath();g.moveTo(A.x,A.y);g.lineTo(B.x,B.y);g.stroke();}}
       for(const a of p.points) if(a.score>CONFIG.minPoint) dot(a.x,a.y,5*u,c);
     }else character(kind,p,c);
-    text('P'+p.id,p.head.x,Math.max(18*u,p.head.y-p.r*2.6),22,c);
+    text(label(p),p.head.x,Math.max(18*u,p.head.y-p.r*2.6),22,c);
+    g.restore();
   }
+  if(laneMode()) drawLanes(now);
   if(!game.plain&&shown.length) sparkle(shown,now);
   if(phase==='playing'){
     game.draw?.(shown,now);drawFloats(now);
@@ -912,7 +1038,9 @@ function draw(shown,now){
     wrap(game.how,W()/2,H()*.4,24);
     text(String(Math.max(1,Math.min(3,Math.ceil((phaseUntil-now)/1000)))),W()/2,H()*.68,110);
   }else if(phase==='results') results(shown);
-  if(!shown.length) text('Step into view',W()/2,H()-40*u,26);
+  if(!laneMode()&&!game.everyone&&phase!=='results') spreadOut(shown,now,dt);
+  if(phase==='register') text(`${game.name}: stand on a spot and hold a hand up`,W()/2,H()*.07,24,'#ffd93b');
+  else if(!shown.length&&!laneMode()) text('Stand up and step into view',W()/2,H()-40*u,26);
 }
 function wrap(t,x,y,size){
   g.font=`bold ${size*U()}px system-ui`;let line='';
@@ -926,8 +1054,8 @@ function results(shown){
   const u=U(),rank=players.filter(p=>p.hits>=CONFIG.confirmHits&&(p.score>0||shown.includes(p))).sort((a,b)=>b.score-a.score);
   g.fillStyle='#10142acc';g.fillRect(W()*.15,H()*.08,W()*.7,H()*.84);
   if(game.id==='tree') text(`Your tree has ${S.hung.length} decorations!`,W()/2,H()*.18,28,'#ffd93b');
-  else text(rank[0]?.score>0?`🏆 Player ${rank[0].id} wins!`:'Good try!',W()/2,H()*.18,34,'#ffd93b');
-  rank.slice(0,6).forEach((p,i)=>text(`${i+1}.  P${p.id} ${ROLE[costumeFor(p)]||''}   ${Math.round(p.score)}`,W()/2,H()*.3+i*34*u,26,COLORS[p.id-1]));
+  else text(rank[0]?.score>0?`🏆 ${label(rank[0])} wins!`:'Good try!',W()/2,H()*.18,34,'#ffd93b');
+  rank.slice(0,6).forEach((p,i)=>text(`${i+1}.  ${label(p)} ${ROLE[costumeFor(p)]||''}   ${Math.round(p.score)}`,W()/2,H()*.3+i*34*u,26,COLORS[p.id-1]));
   text('Hold both hands up to play again',W()/2,H()*.85,20);
   if(replayHold){g.fillStyle='#2ee66b';g.fillRect(W()*.3,H()*.88,W()*.4*Math.min(1,replayHold/1.5),8*u);}
 }
@@ -935,21 +1063,21 @@ const cards={};
 function drawScores(now){
   const box=$('scores');
   for(let id=1;id<=6;id++){
-    const p=!game?.hideScores&&players.find(p=>p.id===id&&p.hits>=CONFIG.confirmHits&&(now-p.seen<5000||p.score>0));
+    const p=!game?.hideScores&&players.find(p=>p.id===id&&p.hits>=CONFIG.confirmHits&&!(p.seated&&$('hide').checked&&!laneMode())&&(now-p.seen<5000||p.score>0));
     if(!p){cards[id]?.remove();delete cards[id];continue;}
     if(!cards[id]){
       const el=cards[id]=document.createElement('div');el.className='p';el.style.borderColor=COLORS[id-1];
       el.innerHTML=`<span></span><b></b><div class="meter"><i style="background:${COLORS[id-1]}"></i></div>`;
       box.append(el);
     }
-    cards[id].querySelector('span').textContent=`Player ${id} · ${ROLE[costumeFor(p)]||'Skeleton'}${now-p.seen>1000?' (away)':''}`;
+    cards[id].querySelector('span').textContent=`${label(p)} · ${ROLE[costumeFor(p)]||'Skeleton'}${now-p.seen>1000?' (away)':''}`;
     cards[id].querySelector('b').textContent=Math.round(p.score);
     cards[id].querySelector('i').style.width=Math.min(100,p.energy*80)+'%';
   }
 }
 
 /* ---------- camera loop ---------- */
-let run=0,fps=0,last=0,loadError='';
+let run=0,fps=0,last=0,loadError='',failures=0;
 async function loop(token){
   if(token!==run) return;
   try{
@@ -963,9 +1091,13 @@ async function loop(token){
       if(last) fps=fps?fps*0.9+100/(now-last):1000/(now-last);
       last=now;
       chooseLevel(now);
-      $('status').textContent=`${shown.length} ${shown.length===1?'person':'people'} detected · ${Math.round(fps)} fps · ${LEVELS[level].name} detection`;
+      $('status').textContent=`${shown.length} ${shown.length===1?'player':'players'} · ${Math.round(fps)} fps · ${LEVELS[level].name} detection`;
     }
-  }catch(e){$('msg').textContent='Detection stopped: '+e.message;console.error(e);return;}
+    failures=0;
+  }catch(e){ // one bad frame shouldn't end the game
+    console.error(e);
+    if(++failures>30){$('msg').textContent='Detection stopped: '+e.message;return;}
+  }
   requestAnimationFrame(()=>loop(token));
 }
 function stopVideo(){
@@ -1006,16 +1138,18 @@ for(const group of [...new Set(GAMES.map(x=>x.group))]){
   }
   $('menu').append(h,grid);
 }
-for(const id of ['look','scene','quality']){
-  try{const v=localStorage.getItem('mt-'+id);if(v)$(id).value=v;}catch(e){}
-  $(id).onchange=()=>{try{localStorage.setItem('mt-'+id,$(id).value);}catch(e){}};
+for(const id of ['look','scene','quality','count','hide','autofull']){
+  const el=$(id),key=el.type==='checkbox'?'checked':'value';
+  try{const v=localStorage.getItem('mt-'+id);if(v!==null)el[key]=key==='checked'?v==='true':v;}catch(e){}
+  el.onchange=()=>{try{localStorage.setItem('mt-'+id,el[key]);}catch(e){}if(id==='count')forget();};
 }
+$('startnow').onclick=()=>{if(game&&phase==='register')startRound();};
 $('back').onclick=$('back2').onclick=showMenu;
 $('again').onclick=()=>{unlockAudio();restart();};
 $('cam').onclick=()=>startCamera();
 $('camoff').onclick=()=>{stopVideo();$('msg').textContent='Camera stopped. Press “Start camera”.';};
 $('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'🔇 Sound off':'🔊 Sound on';if(muted)stopMusic();else if(game?.id==='statues'&&phase==='playing'&&S.on)startMusic();};
-$('forget').onclick=()=>{players=[];};
+$('forget').onclick=forget;
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():$('stage').requestFullscreen?.().catch(()=>{});
 $('file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
