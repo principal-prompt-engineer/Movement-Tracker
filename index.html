@@ -947,23 +947,87 @@ function drawColumn(r,x0,w,now){
   text('🏁',x0+w*.94,h-13*u,16);
   g.restore();
 }
+/* ----- before the race: sit evenly spaced, then everyone's hands in the air ----- */
+// hands above the face, or elbows above the shoulders (raised hands can leave the picture)
+function armsUp(p){
+  const P=p.points,ok=i=>P[i].score>CONFIG.minPoint;
+  return [[5,7,9],[6,8,10]].every(([s,e,w])=>(ok(w)&&P[w].y<p.head.y)||(ok(e)&&ok(s)&&P[e].y<P[s].y));
+}
+function checkSeats(ps){
+  // ignore people much further back than the players
+  const near=ps.filter(p=>p.body&&p.head),big=Math.max(0,...near.map(p=>p.body.sw));
+  return near.filter(p=>p.body.sw>big*.45).sort((a,b)=>b.body.sw-a.body.sw).slice(0,4).sort((a,b)=>a.head.x-b.head.x);
+}
+function seatAdvice(p,i,n){
+  const w=W()/n,off=p.head.x-(i+.5)*w,b=p.body;
+  if(sitting(p)===false&&p.feet.length) return 'Sit down';
+  if(b.sw>Math.min(w*.7,W()*.3)) return 'Move back a bit';
+  if(b.sw<W()*.045) return 'Come closer';
+  if(Math.abs(off)>w*.2) return off>0?'⬅ Shuffle over':'Shuffle over ➡';
+  return '';
+}
+function seatUpdate(ps,now,dt){
+  const T=S.seat,here=checkSeats(ps);
+  if(T.go){ // counting down: learn how everyone sits once their hands come down
+    for(const p of here) if(!armsUp(p)) T.zero[p.id]={x:p.body.head.x,y:p.body.head.y,sw:p.body.sw};
+    const left=Math.ceil((T.go-now)/1000);if(left<T.tick&&left>0){T.tick=left;SFX.tick();}
+    return now>=T.go;
+  }
+  // only change the number of seats once it has stayed the same for a moment
+  if(here.length!==T.next){T.next=here.length;T.since=now;}
+  if(now-T.since>700||!T.n) T.n=T.next;
+  T.list=here.map((p,i)=>({p,advice:here.length===T.n?seatAdvice(p,i,T.n):'',up:armsUp(p)}));
+  const all=here.length>0&&here.length===T.n&&T.list.every(s=>!s.advice&&s.up);
+  T.held=all?T.held+dt:Math.max(0,T.held-dt*2);
+  if(T.force||T.held>=1.2){
+    T.seats=(here.length?here:[]).map(p=>p.id);
+    if(!T.seats.length){T.force=false;T.held=0;return false;}
+    for(const p of here) T.zero[p.id]={x:p.body.head.x,y:p.body.head.y,sw:p.body.sw};
+    T.go=now+3500;T.tick=4;SFX.good();
+  }
+  return false;
+}
+function seatDraw(ps,now,dt){
+  const T=S.seat,u=U(),n=Math.max(1,T.n),w=W()/n;
+  g.fillStyle='#10142ab0';g.fillRect(0,0,W(),H()*.15);
+  text('Sit side by side, one in each space',W()/2,H()*.055,30,'#ffd93b');
+  text(T.go?'Hands down and hold still…':'When everyone is ready, put BOTH hands in the air',W()/2,H()*.115,20);
+  for(let i=0;i<n;i++){
+    const s=T.list[i],mid=(i+.5)*w,good=T.go||(s&&!s.advice),col=good?'#2ee66b':'#ffd93b';
+    // where to sit: a head and shoulders outline
+    g.strokeStyle=col;g.lineWidth=5*u;g.setLineDash([14*u,10*u]);
+    const r=Math.min(w*.14,H()*.11);
+    g.beginPath();g.arc(mid,H()*.42,r,0,7);g.stroke();
+    g.beginPath();g.moveTo(mid-r*2,H()*.78);g.quadraticCurveTo(mid-r*2,H()*.42+r*1.3,mid,H()*.42+r*1.3);g.quadraticCurveTo(mid+r*2,H()*.42+r*1.3,mid+r*2,H()*.78);g.stroke();g.setLineDash([]);
+    const say=T.go?'✅ Ready!':!s?'Sit here':s.advice||(s.up?'✅ Ready!':'✋ Hands in the air!');
+    panel(i*w+w*.06,H()*.8,w*.88,H()*.11,good&&(T.go||s.up)?'#146c37e0':'#10142ad9');
+    text(say,mid,H()*.855,Math.min(24,w/u/11),col);
+    if(s) text(label(s.p),mid,H()*.2,26,COLORS[s.p.id-1]);
+  }
+  for(let i=1;i<n;i++){g.strokeStyle='#fff';g.lineWidth=4*u;g.setLineDash([18*u,12*u]);g.beginPath();g.moveTo(i*w,H()*.15);g.lineTo(i*w,H()*.93);g.stroke();g.setLineDash([]);}
+  for(const s of T.list) for(const h of s.p.hands){g.strokeStyle=COLORS[s.p.id-1];g.lineWidth=5*u;g.beginPath();g.arc(h.x,h.y,18*u,0,7);g.stroke();}
+  if(T.go){text(String(Math.max(1,Math.min(3,Math.ceil((T.go-now)/1000)))),W()/2,H()*.6,110,'#fff');return;}
+  if(T.held>0){g.fillStyle='#2ee66b';g.fillRect(0,H()*.15,W()*Math.min(1,T.held/1.2),10*u);}
+  // for a grown-up with the mouse, and a hands-free way back to the games
+  const bw=W()*.16,bh=H()*.06,bx=W()-bw-8*u,by=H()-bh-6*u;
+  panel(bx,by,bw,bh);text('Start now',bx+bw/2,by+bh/2,15);buttons.push({x:bx,y:by,w:bw,h:bh,action:()=>{T.force=true;}});
+  const m=64*u;panel(8*u,8*u,m,m);text('☰',8*u+m/2,8*u+m/2,28);buttons.push({x:8*u,y:8*u,w:m,h:m,action:showMenu});
+  if($('handsfree').checked&&T.held===0&&dwell('seatexit',8*u,8*u,m,m,ps,dt,2.5)) press(showMenu);
+}
 const SLEIGH={id:'sleigh',everyone:true,plain:true,camera:true,name:'Sleigh Run',icon:'🛷',group:'Sit-down games',
-  how:'Sit comfortably. Lean sideways to steer, lean forward to go faster, sit up tall or raise your hands to brake.',time:90,
-  init(){const length=Math.round(720*tune().speed);S={riders:[],length,items:makeItems(length),start:performance.now(),count:4};},
+  how:'Sit side by side. Lean sideways to steer, lean forward to go faster, sit up tall or raise your hands to brake.',time:90,
+  setup(){S={seat:{n:0,next:0,since:0,list:[],held:0,go:0,zero:{},seats:[],force:false}};},
+  ready:seatUpdate,setupDraw:seatDraw,
+  // the race begins with everyone in the order they are sitting
+  init(){
+    const length=Math.round(720*tune().speed),items=makeItems(length),T=S.seat;
+    const riders=T.seats.map(id=>({id,p:players.find(p=>p.id===id),zero:T.zero[id],z:0,x:0,v:0,got:0,combo:0,steer:0,hit:0,air:0,boost:0,safe:0,say:'',sayUntil:0,length,items:items.map(i=>({...i}))})).filter(r=>r.p);
+    S={riders,length,start:performance.now()};
+  },
   update(ps,now,dt){
-    const waiting=now-S.start<3500;
-    // up to four riders, in the same left-to-right order as they're sitting
-    if(waiting){
-      const big=ps.filter(p=>p.body).sort((a,b)=>b.box.h-a.box.h).slice(0,4);
-      for(const p of big) if(!S.riders.some(r=>r.id===p.id)&&S.riders.length<4)
-        S.riders.push({id:p.id,p,z:0,x:0,v:0,got:0,combo:0,steer:0,hit:0,air:0,boost:0,safe:0,say:'',sayUntil:0,length:S.length,items:S.items.map(i=>({...i}))});
-      S.riders.sort((a,b)=>a.p.cx-b.p.cx);
-      const n=Math.ceil((3500-(now-S.start))/1000);if(n<S.count){S.count=n;if(n<4)SFX.tick();}
-    }else if(S.count>0){S.count=0;SFX.good();}
     for(const r of S.riders){
       const p=ps.find(p=>p.id===r.id&&p.body);
       if(p) r.p=p;
-      if(waiting){if(p)r.zero={x:p.body.head.x,y:p.body.head.y,sw:p.body.sw};continue;}
       const c=p?controls(p,r):{steer:0,brake:false,fast:false};
       r.steer+=(c.steer-r.steer)*Math.min(1,dt*8);r.brake=c.brake;r.fast=c.fast;
       if(r.done) continue;
@@ -992,9 +1056,7 @@ const SLEIGH={id:'sleigh',everyone:true,plain:true,camera:true,name:'Sleigh Run'
     const w=W()/S.riders.length,now=performance.now();
     S.riders.forEach((r,i)=>drawColumn(r,i*w,w,now));
     for(let i=1;i<S.riders.length;i++){g.fillStyle='#10142a';g.fillRect(i*w-3*U(),0,6*U(),H());}
-    const t=now-S.start;
-    if(t<3500){text('Sit comfortably and hold still…',W()/2,H()*.47,30,'#ffd93b');text(String(Math.max(1,Math.ceil((3500-t)/1000))),W()/2,H()*.57,56);}
-    else if(t<4500) text('GO!',W()/2,H()*.52,64,'#ffd93b');
+    if(now-S.start<1000) text('GO!',W()/2,H()*.52,64,'#ffd93b');
   }};
 
 /* ---------- COSTUMES ---------- */
@@ -1650,6 +1712,7 @@ function restart(){
   else startRound();
 }
 function startRound(){
+  if(game.setup){phase='setup';phaseUntil=0;game.setup();return;} // the game checks everyone first
   if(game.time){phase='countdown';phaseUntil=0;} // starts counting once the picture is live
   else{phase='playing';phaseUntil=0;game.init?.();}
 }
@@ -1679,6 +1742,8 @@ function step(people,now){
   $('startnow').hidden=!(phase==='register'&&players.length);
   if(phase==='register'){
     if(players.length>=laneCount()) startRound();
+  }else if(phase==='setup'){
+    if(game.ready(active,now,dt)){phase='playing';phaseUntil=now+game.time*1000;players.forEach(p=>{p.score=0;p.took=false;p.g={};});game.init?.();SFX.go();}
   }else if(phase==='countdown'){
     if(!phaseUntil){phaseUntil=now+4000;SFX.tick();}
     else if(now>=phaseUntil){phase='playing';phaseUntil=now+game.time*1000;players.forEach(p=>{p.score=0;p.took=false;p.g={};});game.init?.();SFX.go();}
@@ -1727,7 +1792,8 @@ function draw(shown,now,dt){
     text(game.name,W()/2,H()*.25,40,'#ffd93b');
     wrap(game.how,W()/2,H()*.4,24);
     text(String(Math.max(1,Math.min(3,Math.ceil((phaseUntil-now)/1000)))),W()/2,H()*.68,110);
-  }else if(phase==='results') results(shown,now,dt);
+  }else if(phase==='setup') game.setupDraw(shown,now,dt);
+  else if(phase==='results') results(shown,now,dt);
   else if(phase==='finale') finale(shown,now,dt);
   if(!laneMode()&&!game.everyone&&game!==MENU&&phase==='playing') spreadOut(shown,now,dt);
   if(!muted&&audio?.state!=='running') text('🔈 Click once for sound',14*u,H()-14*u,18,'#fff','left');
